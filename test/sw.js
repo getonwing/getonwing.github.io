@@ -1,12 +1,20 @@
-// OnWing TEST build — isolated cache, never touches the live cache.
-const CACHE = 'onwing-test-0.7.7';
-const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' }))))); self.skipWaiting(); });
-self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('onwing-test-') && k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
+// OnWing — offline cache for the hosted version. The archives and the index live in browser storage, not here.
+const CACHE = 'onwing-test-0.7.8', MINE = /^onwing-test-/;   // never touch the cache of the other (live/test) copy
+const REST = ['manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+self.addEventListener('install', e => {
+  e.waitUntil((async () => {
+    // right after a release the server may still hand out the previous page: then fail here, and the next check tries again
+    const page = await fetch(new Request('index.html', { cache: 'reload' })), text = page.ok ? await page.text() : '';
+    if (!text.includes("APP_VERSION = '0.7.8'")) throw new Error('page of 0.7.8 is not served yet');
+    const c = await caches.open(CACHE), html = () => new Response(text, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+    await c.put('./', html()); await c.put('index.html', html());
+    await c.addAll(REST.map(f => new Request(f, { cache: 'reload' })));
+    self.skipWaiting();
+  })());
+});
+self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => MINE.test(k) && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
+// everything comes from this version's cache; a new version arrives only as a whole, through a new service worker
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(caches.match(e.request, { ignoreSearch: true }).then(hit => {
-    const net = fetch(e.request).then(res => { if (res.ok) { const cp = res.clone(); caches.open(CACHE).then(c => c.put(e.request, cp)); } return res; }).catch(() => hit);
-    return hit || net;
-  }));
+  e.respondWith(caches.open(CACHE).then(c => c.match(e.request, { ignoreSearch: true })).then(hit => hit || fetch(e.request)));
 });
